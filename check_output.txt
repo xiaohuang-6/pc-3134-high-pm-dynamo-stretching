@@ -1,0 +1,8 @@
+PC-3134 VERIFICATION SUITE: PASS
+manifest_files=28 fam00_solve_sha256=098afe8ab631060429218c6ac3f72334049adcb5c4e5c5eba13a129b857e1698
+selftest: ideal_order=7.965734 parseval_u=4.73e-15 parseval_b=6.41e-15 parseval_work=5.85e-15 cubic_grad_gain_n48=6.47x
+orig_512: total=512 failed=0 unreached=0 div_max=1.116e-15 max_budget_err=7.202e-03 resolved_ketab_ge_1.2=0/16 binU_over_dvis=[0.95828,0.97520]
+diff_checks: det_fe_ratios=(1.978,1.995) det_rk3_ratios=(8.001,8.007) rk3_gain_dt0005=1091.8x n48_det_gain=76.23x
+fixed_100: total=100 failed=0 unreached=0 herm=1.43e-16 div_u=7.77e-16 div_b=2.55e-16 parseval=(2.46e-13,8.62e-14,8.49e-14) tl_err=0.00e+00 lyap_sum=5.17e-07 zeta_err=1.14e-13 detF=9.19e-04 max_bud_res=1.09e-04
+lock_in: kin_pm8_zBw_over_lyap1=1.5031 sat_pm8_zBw_over_lyap1=1.0054 sat_pm16_zBw_over_lyap1=0.9987
+tamper_tests: 8/8 FAIL-CLOSED PASS

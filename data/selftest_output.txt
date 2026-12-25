@@ -1,0 +1,12 @@
+ideal_mhd dt=1.000000e-02 dE/E0=-1.869929e-06 herm=1.055191e-17 max_detF_err=1.384456e-06 max_trA_err=2.664535e-15
+ideal_mhd dt=5.000000e-03 dE/E0=-2.347465e-07 herm=8.840736e-18 max_detF_err=1.737239e-07 max_trA_err=4.440892e-15
+ideal_mhd_order_ratio=7.965734e+00
+budget rk3=0 maxdt=2.500000e-02 tot=-4.891172e-04 kin=-3.649217e-04 mag=-1.241955e-04 vis=7.654220e-01 res=1.583768e-01 fric=5.263974e-03
+budget rk3=0 maxdt=1.250000e-02 tot=-2.249613e-04 kin=-2.818878e-04 mag=5.692650e-05 vis=7.833960e-01 res=1.564230e-01 fric=6.938533e-03
+budget rk3=1 maxdt=2.500000e-02 tot=-4.446531e-04 kin=-1.248908e-04 mag=-3.197623e-04 vis=7.647540e-01 res=1.590790e-01 fric=5.274300e-03
+budget rk3=1 maxdt=1.250000e-02 tot=-9.811455e-05 kin=-2.637070e-05 mag=-7.174385e-05 vis=7.831157e-01 res=1.568171e-01 fric=6.951586e-03
+interp n=24 rel_u_trilin=9.963047e-02 rel_u_cubic=2.100268e-02 rel_grad_fd_trilin=3.569705e-01 rel_grad_cubic=3.561410e-02
+interp n=32 rel_u_trilin=4.762451e-02 rel_u_cubic=6.329393e-03 rel_grad_fd_trilin=2.221333e-01 rel_grad_cubic=4.868384e-02
+interp n=48 rel_u_trilin=2.503518e-02 rel_u_cubic=2.173792e-03 rel_grad_fd_trilin=7.574137e-02 rel_grad_cubic=1.170123e-02
+parseval_u=4.729049e-15 parseval_b=6.411851e-15 parseval_work=5.847818e-15 herm=1.430490e-17 div_u=1.837170e-16 div_b=3.368224e-17 detF_err=1.161030e-05
+fe_vs_rk3_dEk=0.000000e+00 dEb=0.000000e+00
