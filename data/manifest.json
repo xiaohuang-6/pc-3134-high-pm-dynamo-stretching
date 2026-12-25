@@ -81,6 +81,21 @@
       "sha256": "1dac0eb5bbe894554dea94bf554da3930a75a36829062e260220486632658dfe"
     },
     {
+      "bytes": 1326562,
+      "name": "ext_n64.json.gz",
+      "sha256": "778fd607da5a3a5ed2746c1f8500c3358f8f6a92532dfeda94fe6a7dc71c5c9e"
+    },
+    {
+      "bytes": 147642,
+      "name": "ext_n96_a.json.gz",
+      "sha256": "eaa80a6df314fe938fe1ea56999dece801c2dc998fa0a7855a327945ba668222"
+    },
+    {
+      "bytes": 74156,
+      "name": "ext_n96_c.json.gz",
+      "sha256": "b117747da1224d88dad147cd3a9bd7c5fd2fea18445a25fb2c74dca373989452"
+    },
+    {
       "bytes": 2307,
       "name": "orig_quick_n24_t0.json.gz",
       "sha256": "6a931cedc8fe548e93b38b1767e569dfdb09ecb5ae7cd321138830adc194c5a1"

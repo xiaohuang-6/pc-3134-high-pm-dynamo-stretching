@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic pure-stdlib verification suite for PC-3134."""
+"""Deterministic pure-stdlib verification suite for PC-3134 (rev-1)."""
 import gzip
 import hashlib
 import json
@@ -8,12 +8,12 @@ import os
 import re
 import shutil
 import statistics
-import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 EXPECTED_FAM00_SHA = "098afe8ab631060429218c6ac3f72334049adcb5c4e5c5eba13a129b857e1698"
+PRIMARY_9 = [(10, 64), (11, 64), (12, 64), (20, 96), (22, 96), (30, 64), (31, 64), (32, 96), (42, 96)]
 
 
 def sha256_file(path):
@@ -29,13 +29,21 @@ def load_gz_json(path):
         return json.load(f)
 
 
+def lin_slope(xs, ys):
+    xm = statistics.mean(xs)
+    ym = statistics.mean(ys)
+    num = sum((x - xm) * (y - ym) for x, y in zip(xs, ys))
+    den = sum((x - xm) ** 2 for x in xs)
+    return num / den if den > 0 else 0.0
+
+
 def check_data_manifest(data_dir):
     man_path = os.path.join(data_dir, "manifest.json")
     with open(man_path, "r") as f:
         man = json.load(f)
     entries = man["files"]
-    if len(entries) < 20:
-        raise AssertionError("too few files in data/manifest.json")
+    if len(entries) < 31:
+        raise AssertionError("too few files in data/manifest.json: %d" % len(entries))
     for e in entries:
         p = os.path.join(data_dir, e["name"])
         if not os.path.isfile(p):
@@ -56,11 +64,13 @@ def check_data_manifest(data_dir):
 def check_selftest(data_dir):
     with open(os.path.join(data_dir, "selftest_output.txt"), "r") as f:
         txt = f.read()
+
     def grab(pat):
         m = re.search(pat, txt)
         if not m:
             raise AssertionError("missing selftest pattern: %s" % pat)
         return float(m.group(1))
+
     order_rat = grab(r"ideal_mhd_order_ratio=([0-9.eE+-]+)")
     pu = grab(r"parseval_u=([0-9.eE+-]+)")
     pb = grab(r"parseval_b=([0-9.eE+-]+)")
@@ -106,7 +116,6 @@ def check_orig_ensemble(data_dir, summary):
         raise AssertionError("orig count mismatch: total=%d failed=%d unreached=%d" % (total, failed, unreached))
     if max_div >= 1e-14:
         raise AssertionError("orig max_div too high: %e" % max_div)
-    # Cross-check summary.json group stats and verify 0/16 resolved at resistive scale
     sum_map = {(g["case"], g["n"]): g for g in summary["orig_ensemble"]["groups"]}
     if len(sum_map) != 16:
         raise AssertionError("expected 16 orig groups")
@@ -169,6 +178,7 @@ def check_diffs(data_dir, summary):
     def get_last(name):
         c = load_gz_json(os.path.join(data_dir, name))["cases"][0]
         return c, c["samples"][-1]
+
     fe_errs = []
     rk_errs = []
     for dtag in ("002", "001", "0005"):
@@ -185,14 +195,12 @@ def check_diffs(data_dir, summary):
     imp_0005 = fe_errs[2] / rk_errs[2]
     if imp_0005 < 1000.0:
         raise AssertionError("RK3 improvement at dt=0.005 < 1000x: %.1f" % imp_0005)
-    # Forced cancellation trap check
     ff = [abs(get_last("diff_forced_fe_%s.json.gz" % d)[1]["budget_error"]) for d in ("002", "001", "0005")]
     fr = [abs(get_last("diff_forced_rk3_%s.json.gz" % d)[1]["budget_error"]) for d in ("002", "001", "0005")]
     if not (ff[2] > ff[1]):
         raise AssertionError("expected non-monotonic FE forced cancellation check")
     if not (6.5 <= fr[0] / fr[1] <= 10.5 and 6.5 <= fr[1] / fr[2] <= 10.5):
         raise AssertionError("forced RK3 ratios unexpected")
-    # n=48 deterministic paired FE vs RK3
     _, s48f = get_last("diff_det_n48_fe.json.gz")
     _, s48r = get_last("diff_det_n48_rk3.json.gz")
     if s48f["Ek"] != s48r["Ek"] or s48f["Eb"] != s48r["Eb"]:
@@ -203,6 +211,36 @@ def check_diffs(data_dir, summary):
     if abs(rat48 - summary["differential_checks"]["n48_det"]["ratio_tot"]) > 1e-6:
         raise AssertionError("summary n48_det ratio mismatch")
     return fe_r1, fe_r2, rk_r1, rk_r2, imp_0005, rat48
+
+
+def _group_window_stats(cs, cut, lyap_mode="cum"):
+    h1s, h2s, ebek_l, cl1_l, czb_l, zw_l1_l, w_ee_l = [], [], [], [], [], [], []
+    dec = 0
+    for c in cs:
+        ws = [s for s in c["samples"] if s["t"] >= cut]
+        m = len(ws) // 2
+        h1 = statistics.mean(s["Eb_over_Ek"] for s in ws[:m])
+        h2 = statistics.mean(s["Eb_over_Ek"] for s in ws[m:])
+        if h2 < h1:
+            dec += 1
+        h1s.append(h1)
+        h2s.append(h2)
+        em_c = statistics.mean(s["Eb_over_Ek"] for s in ws)
+        ek_c = statistics.mean(s["Ek"] for s in ws)
+        ee_c = statistics.mean(s["eps_eta"] for s in ws)
+        wx_c = statistics.mean(s["work_x"] for s in ws)
+        zw_c = statistics.mean(s["zeta_B_w"] for s in ws)
+        l1_c = c["lyap_mean"][0] if lyap_mode == "cum" else statistics.mean(s["ben_mean"][0] for s in ws)
+        ebek_l.append(em_c)
+        cl1_l.append(ee_c / (2.0 * ek_c * l1_c))
+        czb_l.append(ee_c / (2.0 * ek_c * zw_c))
+        zw_l1_l.append(zw_c / l1_c)
+        w_ee_l.append(wx_c / ee_c)
+    em = statistics.mean(ebek_l)
+    d_grp = (statistics.mean(h2s) - statistics.mean(h1s)) / statistics.mean(h1s) * 100.0
+    cl1_err = (statistics.mean(cl1_l) - em) / em * 100.0
+    czb_err = (statistics.mean(czb_l) - em) / em * 100.0
+    return dec, len(cs), em, d_grp, cl1_err, czb_err, statistics.mean(zw_l1_l), statistics.mean(w_ee_l)
 
 
 def check_fixed_ensemble(data_dir, summary):
@@ -250,14 +288,16 @@ def check_fixed_ensemble(data_dir, summary):
     if max_bud_res >= 2e-4:
         raise AssertionError("resolved budget error too high: %.2e" % max_bud_res)
 
-    # Cross-check summary.json values and core scientific claims
     smap = {(g["case"], g["n"]): g for g in summary["fixed_ensemble"]["groups"]}
-    if len(smap) != len(groups):
-        raise AssertionError("fixed group count mismatch")
-    resolved_sat_ids = [(10, 64), (11, 64), (12, 64), (20, 96), (22, 96), (30, 64), (31, 64), (32, 96), (42, 96)]
-    for key in resolved_sat_ids:
+    amap = {(r["case"], r["n"]): r for r in summary["stationarity_audit"]["primary_9"]}
+    if len(smap) != len(groups) or len(amap) != len(PRIMARY_9):
+        raise AssertionError("fixed group or primary_9 count mismatch")
+
+    total_dec = total_runs = 0
+    for key in PRIMARY_9:
         cs = groups[key]
         sg = smap[key]
+        ag = amap[key]
         tcut = 3.99 if cs[0]["t_end"] <= 15.0 else 5.99
         ebek = statistics.mean([statistics.mean([s["Eb_over_Ek"] for s in c["samples"] if s["t"] >= tcut]) for c in cs])
         kkb = statistics.mean([statistics.mean([s["kmax_over_ketab"] for s in c["samples"] if s["t"] >= tcut]) for c in cs])
@@ -272,17 +312,145 @@ def check_fixed_ensemble(data_dir, summary):
         if abs(zbwte - sg["zeta_B_w_tau_eta"]["mean"]) > 1e-4:
             raise AssertionError("summary zeta_B_w_tau_eta mismatch for %s" % (key,))
 
-    # Verify lock-in zeta_B_w / lyap1 -> 1 at Pm=8, 16 (n=96) vs ~1.5 kinematic
+        # Verify archived window drift + all-9 balance consistency check errors
+        dec, ntot, em_i, d_grp, cl1_err, czb_err, zrl_i, _ = _group_window_stats(cs, tcut, "cum")
+        ai = ag["archived_window"]
+        if dec != ai["declining_runs"] or ntot != ai["total_runs"]:
+            raise AssertionError("declining_runs mismatch for %s" % (key,))
+        if abs(d_grp - ai["drift_h2_vs_h1_grp_pct"]) > 0.05:
+            raise AssertionError("drift_h2_vs_h1_grp_pct mismatch for %s: %.2f vs %.2f" % (key, d_grp, ai["drift_h2_vs_h1_grp_pct"]))
+        if abs(cl1_err - ai["balance_check_lyap1_err_ratio_pct"]) > 0.05:
+            raise AssertionError("balance_check_lyap1_err_ratio_pct mismatch for %s: %.2f vs %.2f" % (key, cl1_err, ai["balance_check_lyap1_err_ratio_pct"]))
+        if abs(czb_err - ai["balance_check_zbw_err_ratio_pct"]) > 0.05:
+            raise AssertionError("balance_check_zbw_err_ratio_pct mismatch for %s" % (key,))
+        if abs(zrl_i - ai["zeta_B_w_over_lyap1"]["mean"]) > 1e-4:
+            raise AssertionError("zBw/l1 mismatch for %s" % (key,))
+        total_dec += dec
+        total_runs += ntot
+
+        # Verify matched Lyapunov endpoint window (t > t_stat)
+        _, _, _, _, cl1_m, _, zrl_m, wee_m = _group_window_stats(cs, tcut + 0.5, "cum")
+        am = ag["matched_lyap_endpoints"]
+        if abs(zrl_m - am["zeta_B_w_over_lyap1"]["mean"]) > 1e-4:
+            raise AssertionError("matched zBw/l1 mismatch for %s: %.4f vs %.4f" % (key, zrl_m, am["zeta_B_w_over_lyap1"]["mean"]))
+        if abs(wee_m - am["W_over_eps_eta"]["mean"]) > 1e-4:
+            raise AssertionError("matched W/eps_eta mismatch for %s" % (key,))
+        if abs(cl1_m - am["balance_check_lyap1_err_ratio_pct"]) > 0.05:
+            raise AssertionError("matched balance_check_lyap1_err mismatch for %s" % (key,))
+
+    if total_dec != summary["stationarity_audit"]["declining_runs_total"] or total_runs != 48:
+        raise AssertionError("total declining_runs mismatch: %d/%d vs %d" % (total_dec, total_runs, summary["stationarity_audit"]["declining_runs_total"]))
+
+    # Verify kinematic growth rates (including subcritical case 13, Pm=1)
+    kmap = {(r["case"], r["n"]): r for r in summary["stationarity_audit"]["kinematic_growth_rates"]}
+    for key, kr in kmap.items():
+        cs = groups[key]
+        tcut = 3.99 if cs[0]["t_end"] <= 15.0 else 5.99
+        gs = [lin_slope([s["t"] for s in c["samples"] if s["t"] >= tcut],
+                        [math.log(max(s["Eb"], 1e-300)) for s in c["samples"] if s["t"] >= tcut]) for c in cs]
+        gm = statistics.mean(gs)
+        neg = sum(g < 0 for g in gs)
+        if abs(gm - kr["gamma_Eb"]["mean"]) > 1e-4 or neg != kr["negative_runs"]:
+            raise AssertionError("kinematic gamma_Eb mismatch for %s" % (key,))
+    if kmap[(13, 64)]["gamma_Eb"]["mean"] >= 0.0 or kmap[(13, 64)]["negative_runs"] != 4:
+        raise AssertionError("expected subcritical negative gamma_Eb on case 13 (Pm=1)")
+
     r_kin_23 = smap[(23, 96)]["zeta_B_w_over_lyap1"]["mean"]
-    r_sat_22 = smap[(22, 96)]["zeta_B_w_over_lyap1"]["mean"]
-    r_sat_32 = smap[(32, 96)]["zeta_B_w_over_lyap1"]["mean"]
-    if not (1.40 <= r_kin_23 <= 1.60):
-        raise AssertionError("unexpected kinematic zBw/lyap1: %.4f" % r_kin_23)
-    if not (0.95 <= r_sat_22 <= 1.06 and 0.94 <= r_sat_32 <= 1.06):
-        raise AssertionError("unexpected saturated high-Pm zBw/lyap1: %.4f %.4f" % (r_sat_22, r_sat_32))
+    r_sat_22_inc = amap[(22, 96)]["archived_window"]["zeta_B_w_over_lyap1"]["mean"]
+    r_sat_32_inc = amap[(32, 96)]["archived_window"]["zeta_B_w_over_lyap1"]["mean"]
+    r_sat_22_exc = amap[(22, 96)]["matched_lyap_endpoints"]["zeta_B_w_over_lyap1"]["mean"]
+    r_sat_32_exc = amap[(32, 96)]["matched_lyap_endpoints"]["zeta_B_w_over_lyap1"]["mean"]
     return (len(all_cases), max_herm, max_divu, max_divb, max_pu, max_pb, max_pw,
             max_tl_err, max_lyap_sum, max_zeta_err, max_detF, max_bud_res,
-            r_kin_23, r_sat_22, r_sat_32)
+            total_dec, total_runs, kmap[(13, 64)]["gamma_Eb"]["mean"],
+            r_kin_23, r_sat_22_inc, r_sat_32_inc, r_sat_22_exc, r_sat_32_exc)
+
+
+def check_extended_stationarity(data_dir, summary):
+    ext = summary["extended_stationarity"]
+    all_cases = []
+    for fn in ext["files"]:
+        obj = load_gz_json(os.path.join(data_dir, fn))
+        if obj["failed"] != 0:
+            raise AssertionError("%s has failed=%d" % (fn, obj["failed"]))
+        all_cases.extend(obj["cases"])
+    if len(all_cases) != 60 or len(all_cases) != ext["total"]:
+        raise AssertionError("expected 60 extended runs, got %d" % len(all_cases))
+    max_herm = max_divu = max_divb = max_pu = max_pb = max_pw = 0.0
+    max_tl_err = max_lyap_sum = max_zeta_err = max_detF = max_bud = max_bud_n96 = 0.0
+    groups = {}
+    for c in all_cases:
+        if not c["reached_target"]:
+            raise AssertionError("extended run did not reach target: case=%d rep=%d" % (c["case"], c["rep"]))
+        groups.setdefault((c["case"], c["n"]), []).append(c)
+        max_herm = max(max_herm, c["max_herm_err"])
+        max_divu = max(max_divu, c["max_div_u"])
+        max_divb = max(max_divb, c["max_div_b"])
+        max_pu = max(max_pu, c["max_parseval_u"])
+        max_pb = max(max_pb, c["max_parseval_b"])
+        max_pw = max(max_pw, c["max_parseval_work"])
+        max_detF = max(max_detF, c["max_detF_err"])
+        max_lyap_sum = max(max_lyap_sum, abs(sum(c["lyap_mean"])))
+        for s in c["samples"]:
+            max_tl_err = max(max_tl_err, abs(s["sum_TL"] + s["work_x"]))
+            max_zeta_err = max(max_zeta_err, s["zeta_id_err"])
+            max_bud = max(max_bud, abs(s["budget_error"]))
+            if c["n"] == 96:
+                max_bud_n96 = max(max_bud_n96, abs(s["budget_error"]))
+    if max_herm >= 1e-14 or max_divu >= 1e-14 or max_divb >= 1e-14:
+        raise AssertionError("extended symmetry/divergence violation")
+    if max(max_pu, max_pb, max_pw) >= 1e-12:
+        raise AssertionError("extended Parseval violation")
+    if max_tl_err >= 1e-11:
+        raise AssertionError("extended TL conservation violation")
+    if max_lyap_sum >= 1e-5:
+        raise AssertionError("extended Lyapunov sum violation")
+    if max_zeta_err >= 1e-12:
+        raise AssertionError("extended zeta_id_err violation")
+    if max_detF >= 1e-3:
+        raise AssertionError("extended detF violation")
+    if max_bud >= 3e-4 or max_bud_n96 >= 1e-4:
+        raise AssertionError("extended budget error too high: %.2e / %.2e" % (max_bud, max_bud_n96))
+
+    emap = {(g["case"], g["n"]): g for g in ext["groups"]}
+    if len(emap) != 12 or len(groups) != 12:
+        raise AssertionError("expected 12 extended groups")
+    for key, eg in emap.items():
+        cs = groups[key]
+        late_cut = 29.99 if cs[0]["n"] == 64 else 15.99
+        dec, ntot, em, d_grp, cl1_err, czb_err, zrl, wee = _group_window_stats(cs, late_cut, "ben_window")
+        lw = eg["late_window"]
+        if dec != lw["declining_runs"] or ntot != lw["total_runs"]:
+            raise AssertionError("ext declining_runs mismatch for %s" % (key,))
+        if abs(em - lw["Eb_over_Ek"]["mean"]) > 1e-4:
+            raise AssertionError("ext late Eb_over_Ek mismatch for %s" % (key,))
+        if abs(d_grp - lw["drift_h2_vs_h1_grp_pct"]) > 0.05:
+            raise AssertionError("ext late drift mismatch for %s" % (key,))
+        if abs(cl1_err - lw["balance_check_lyap1_err_ratio_pct"]) > 0.05:
+            raise AssertionError("ext late cl1_err mismatch for %s" % (key,))
+        if abs(czb_err - lw["balance_check_zbw_err_ratio_pct"]) > 0.05:
+            raise AssertionError("ext late czb_err mismatch for %s" % (key,))
+        if abs(zrl - lw["zeta_B_w_over_lyap1"]["mean"]) > 1e-4:
+            raise AssertionError("ext late zBw/l1 mismatch for %s" % (key,))
+        if abs(wee - lw["W_over_eps_eta"]["mean"]) > 1e-4:
+            raise AssertionError("ext late W/ee mismatch for %s" % (key,))
+        # Verify final snapshot
+        fin = statistics.mean(c["samples"][-1]["Eb_over_Ek"] for c in cs)
+        if abs(fin - eg["Eb_over_Ek_final"]) > 1e-4:
+            raise AssertionError("ext final Eb_over_Ek mismatch for %s" % (key,))
+
+    # Cross-check exact bit-for-bit match of case 10 rep 0 up to t=20 against resolved_n64.json.gz
+    r64 = load_gz_json(os.path.join(data_dir, "resolved_n64.json.gz"))["cases"]
+    r10 = [c for c in r64 if c["case"] == 10 and c["rep"] == 0][0]
+    e10 = [c for c in groups[(10, 64)] if c["rep"] == 0][0]
+    for i in range(10):
+        if r10["samples"][i]["Ek"] != e10["samples"][i]["Ek"] or r10["samples"][i]["Eb"] != e10["samples"][i]["Eb"]:
+            raise AssertionError("ext case 10 rep 0 diverged from archive at sample %d" % i)
+
+    return (len(all_cases), max_herm, max_divu, max_divb, max_pu, max_pb, max_pw,
+            max_tl_err, max_lyap_sum, max_zeta_err, max_detF, max_bud, max_bud_n96,
+            emap[(31, 64)]["Eb_over_Ek_final"], emap[(131, 64)]["Eb_over_Ek_final"],
+            emap[(22, 96)]["late_window"]["zeta_B_w_over_lyap1"]["mean"])
 
 
 def run_tamper_tests(summary):
@@ -395,6 +563,46 @@ def run_tamper_tests(summary):
     finally:
         shutil.rmtree(td)
 
+    # 9. Tampered declining_runs count in stationarity_audit
+    bad_sum = json.loads(json.dumps(summary))
+    bad_sum["stationarity_audit"]["declining_runs_total"] = 10
+    expect_fail("tampered_declining_runs_total", lambda: check_fixed_ensemble(DATA, bad_sum))
+
+    # 10. Tampered drift percentage for case 10 (Pm=1)
+    bad_sum = json.loads(json.dumps(summary))
+    for r in bad_sum["stationarity_audit"]["primary_9"]:
+        if r["case"] == 10:
+            r["archived_window"]["drift_h2_vs_h1_grp_pct"] = 0.0
+    expect_fail("tampered_drift_pct_case10", lambda: check_fixed_ensemble(DATA, bad_sum))
+
+    # 11. Tampered balance consistency-check error for case 30 (Pm=4, nu=0.045)
+    bad_sum = json.loads(json.dumps(summary))
+    for r in bad_sum["stationarity_audit"]["primary_9"]:
+        if r["case"] == 30:
+            r["archived_window"]["balance_check_lyap1_err_ratio_pct"] = 1.0
+    expect_fail("tampered_balance_err_case30", lambda: check_fixed_ensemble(DATA, bad_sum))
+
+    # 12. Tampered matched-endpoint zBw/l1 for case 32 (Pm=16, t>4)
+    bad_sum = json.loads(json.dumps(summary))
+    for r in bad_sum["stationarity_audit"]["primary_9"]:
+        if r["case"] == 32:
+            r["matched_lyap_endpoints"]["zeta_B_w_over_lyap1"]["mean"] = 1.000
+    expect_fail("tampered_matched_zbw_case32", lambda: check_fixed_ensemble(DATA, bad_sum))
+
+    # 13. Tampered kinematic gamma_Eb for subcritical case 13
+    bad_sum = json.loads(json.dumps(summary))
+    for r in bad_sum["stationarity_audit"]["kinematic_growth_rates"]:
+        if r["case"] == 13:
+            r["gamma_Eb"]["mean"] = 0.05
+    expect_fail("tampered_kin_gamma_case13", lambda: check_fixed_ensemble(DATA, bad_sum))
+
+    # 14. Tampered extended_stationarity late-window Eb/Ek or case 10 reproducibility
+    bad_sum = json.loads(json.dumps(summary))
+    for g in bad_sum["extended_stationarity"]["groups"]:
+        if g["case"] == 31:
+            g["late_window"]["Eb_over_Ek"]["mean"] = 0.479
+    expect_fail("tampered_ext_late_EbEk_case31", lambda: check_extended_stationarity(DATA, bad_sum))
+
     return passed
 
 
@@ -406,7 +614,12 @@ def main():
     o_tot, o_div, o_bud, o_res, o_bu_min, o_bu_max = check_orig_ensemble(DATA, summary)
     fe_r1, fe_r2, rk_r1, rk_r2, imp_0005, rat48 = check_diffs(DATA, summary)
     (f_tot, f_herm, f_divu, f_divb, f_pu, f_pb, f_pw,
-     f_tl, f_lsum, f_zerr, f_detF, f_bud, r_kin, r_pm8, r_pm16) = check_fixed_ensemble(DATA, summary)
+     f_tl, f_lsum, f_zerr, f_detF, f_bud,
+     tot_dec, tot_runs, g13,
+     r_kin, r_pm8_i, r_pm16_i, r_pm8_e, r_pm16_e) = check_fixed_ensemble(DATA, summary)
+    (e_tot, e_herm, e_divu, e_divb, e_pu, e_pb, e_pw,
+     e_tl, e_lsum, e_zerr, e_detF, e_bud, e_bud96,
+     c31_fin, c131_fin, c22_zwl_lat) = check_extended_stationarity(DATA, summary)
     n_tamper = run_tamper_tests(summary)
 
     print("PC-3134 VERIFICATION SUITE: PASS")
@@ -419,9 +632,11 @@ def main():
           % (fe_r1, fe_r2, rk_r1, rk_r2, imp_0005, rat48))
     print("fixed_100: total=%d failed=0 unreached=0 herm=%.2e div_u=%.2e div_b=%.2e parseval=(%.2e,%.2e,%.2e) tl_err=%.2e lyap_sum=%.2e zeta_err=%.2e detF=%.2e max_bud_res=%.2e"
           % (f_tot, f_herm, f_divu, f_divb, f_pu, f_pb, f_pw, f_tl, f_lsum, f_zerr, f_detF, f_bud))
-    print("lock_in: kin_pm8_zBw_over_lyap1=%.4f sat_pm8_zBw_over_lyap1=%.4f sat_pm16_zBw_over_lyap1=%.4f"
-          % (r_kin, r_pm8, r_pm16))
-    print("tamper_tests: %d/8 FAIL-CLOSED PASS" % n_tamper)
+    print("stationarity_audit: declining_h2_lt_h1=%d/%d kin_case13_Pm1_gamma_Eb=%.4f zBw_over_l1_inc=(kin23:%.4f,c22:%.4f,c32:%.4f) zBw_over_l1_matched=(c22:%.4f,c32:%.4f)"
+          % (tot_dec, tot_runs, g13, r_kin, r_pm8_i, r_pm16_i, r_pm8_e, r_pm16_e))
+    print("extended_60: total=%d failed=0 unreached=0 herm=%.2e div_u=%.2e div_b=%.2e parseval=(%.2e,%.2e,%.2e) tl_err=%.2e lyap_sum=%.2e zeta_err=%.2e detF=%.2e max_bud=(%.2e,n96:%.2e) c31_vs_c131_t46=(%.4f,%.4f) c22_late_zBw_over_l1=%.4f"
+          % (e_tot, e_herm, e_divu, e_divb, e_pu, e_pb, e_pw, e_tl, e_lsum, e_zerr, e_detF, e_bud, e_bud96, c31_fin, c131_fin, c22_zwl_lat))
+    print("tamper_tests: %d/14 FAIL-CLOSED PASS" % n_tamper)
 
 
 if __name__ == "__main__":
