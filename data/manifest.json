@@ -96,6 +96,21 @@
       "sha256": "b117747da1224d88dad147cd3a9bd7c5fd2fea18445a25fb2c74dca373989452"
     },
     {
+      "bytes": 694099,
+      "name": "ftle_matched_n64.json.gz",
+      "sha256": "e5d5218676d0e302a136abd54807dbdb83ed3ce817eafdb344e5cfdd37b8a6dc"
+    },
+    {
+      "bytes": 243150,
+      "name": "ftle_matched_n96_a.json.gz",
+      "sha256": "870681d58c653cc910ac8ad52950005367487a1f2600d40689a3676057f99ae3"
+    },
+    {
+      "bytes": 84400,
+      "name": "ftle_matched_n96_b.json.gz",
+      "sha256": "9ac9d4ac1b0922032c727c24d6a8cf4b204717cf258ccc51e5b1d6734494fe9e"
+    },
+    {
       "bytes": 2307,
       "name": "orig_quick_n24_t0.json.gz",
       "sha256": "6a931cedc8fe548e93b38b1767e569dfdb09ecb5ae7cd321138830adc194c5a1"

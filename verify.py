@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic pure-stdlib verification suite for PC-3134 (rev-1)."""
+"""Deterministic pure-stdlib verification suite for PC-3134 (rev-2)."""
 import gzip
 import hashlib
 import json
@@ -42,7 +42,7 @@ def check_data_manifest(data_dir):
     with open(man_path, "r") as f:
         man = json.load(f)
     entries = man["files"]
-    if len(entries) < 31:
+    if len(entries) < 34:
         raise AssertionError("too few files in data/manifest.json: %d" % len(entries))
     for e in entries:
         p = os.path.join(data_dir, e["name"])
@@ -453,6 +453,149 @@ def check_extended_stationarity(data_dir, summary):
             emap[(22, 96)]["late_window"]["zeta_B_w_over_lyap1"]["mean"])
 
 
+def check_stretching_and_ftle(data_dir, summary):
+    def wm(cs, cut, fn):
+        return statistics.mean(statistics.mean(fn(s) for s in c["samples"] if s["t"] >= cut) for c in cs)
+
+    res = (load_gz_json(os.path.join(data_dir, "resolved_n64.json.gz"))["cases"]
+           + load_gz_json(os.path.join(data_dir, "resolved_n96_a.json.gz"))["cases"]
+           + load_gz_json(os.path.join(data_dir, "resolved_n96_bc.json.gz"))["cases"])
+    ext = (load_gz_json(os.path.join(data_dir, "ext_n64.json.gz"))["cases"]
+           + load_gz_json(os.path.join(data_dir, "ext_n96_a.json.gz"))["cases"]
+           + load_gz_json(os.path.join(data_dir, "ext_n96_c.json.gz"))["cases"])
+    rg, eg = {}, {}
+    for c in res:
+        rg.setdefault((c["case"], c["n"]), []).append(c)
+    for c in ext:
+        eg.setdefault((c["case"], c["n"]), []).append(c)
+
+    # 1. Verify Point 1 dimensionless stretching decomposition (5 paired groups)
+    dec = summary["stretching_decomposition_rev2"]
+    s1_te_vals = []
+    sh_al_vals = []
+    for row in dec["paired_5_archived"]:
+        kc = rg[(row["kin_case"], row["n"])]
+        mc = rg[(row["mag_case"], row["n"])]
+        cut = 5.99 if row["n"] == 64 else 3.99
+        sk = [wm(kc, cut, lambda s, i=i: s["s_B"][i] * s["tau_eta"]) for i in range(3)]
+        sm = [wm(mc, cut, lambda s, i=i: s["s_B"][i] * s["tau_eta"]) for i in range(3)]
+        ak = [wm(kc, cut, lambda s, i=i: s["align_e_B"][i]) for i in range(3)]
+        am = [wm(mc, cut, lambda s, i=i: s["align_e_B"][i]) for i in range(3)]
+        zw_k = wm(kc, cut, lambda s: s["zeta_B_w"] * s["tau_eta"])
+        zw_m = wm(mc, cut, lambda s: s["zeta_B_w"] * s["tau_eta"])
+        s1_pct = (sm[0] - sk[0]) / sk[0] * 100.0
+        zw_pct = (zw_m - zw_k) / zw_k * 100.0
+        base = sum(sk[i] * ak[i] for i in range(3))
+        only_a = sum(sk[i] * am[i] for i in range(3))
+        only_s = sum(sm[i] * ak[i] for i in range(3))
+        both = sum(sm[i] * am[i] for i in range(3))
+        sh_a = 0.5 * ((only_a - base) + (both - only_s)) / (both - base) * 100.0
+        if abs(s1_pct - row["s1_B_tau_eta_change_pct"]) > 0.05:
+            raise AssertionError("s1_B_tau_eta_change_pct mismatch for c%d" % row["mag_case"])
+        if abs(zw_pct - row["zeta_B_w_tau_eta_change_pct"]) > 0.05:
+            raise AssertionError("zeta_B_w_tau_eta_change_pct mismatch for c%d" % row["mag_case"])
+        if abs(sh_a - row["shapley_align_pct"]) > 0.05:
+            raise AssertionError("shapley_align_pct mismatch for c%d" % row["mag_case"])
+        s1_te_vals.append(s1_pct)
+        sh_al_vals.append(sh_a)
+
+    # 2. Verify Point 2 non-proportional relaxation on case 20 (archived vs extended late)
+    r20 = [r for r in dec["extended_vs_archived_relaxation"] if r["case"] == 20][0]
+    ebek_a = wm(rg[(20, 96)], 3.99, lambda s: s["Eb_over_Ek"])
+    ebek_l = wm(eg[(20, 96)], 15.99, lambda s: s["Eb_over_Ek"])
+    s1_k = wm(rg[(21, 96)], 3.99, lambda s: s["s_B"][0])
+    s1_l = wm(eg[(20, 96)], 15.99, lambda s: s["s_B"][0])
+    if abs((ebek_l - ebek_a) / ebek_a * 100.0 - r20["Eb_Ek_change_pct"]) > 0.05:
+        raise AssertionError("case 20 Eb/Ek relaxation mismatch")
+    if abs((s1_l - s1_k) / s1_k * 100.0 - r20["d_s1_B_late_pct"]) > 0.05:
+        raise AssertionError("case 20 d_s1_B_late mismatch")
+
+    # 3. Verify 84 new matched-interval kinematic FTLE runs and invariants
+    ftle = summary["ftle_matched_comparison"]
+    fm_cases = []
+    for fn in ftle["files"]:
+        obj = load_gz_json(os.path.join(data_dir, fn))
+        if obj["failed"] != 0:
+            raise AssertionError("%s has failed=%d" % (fn, obj["failed"]))
+        fm_cases.extend(obj["cases"])
+    if len(fm_cases) != 84 or len(fm_cases) != ftle["total"]:
+        raise AssertionError("expected 84 matched FTLE runs, got %d" % len(fm_cases))
+    max_herm = max_divu = max_divb = max_pu = max_pb = max_pw = 0.0
+    max_lsum = max_zerr = max_detF = max_bud = 0.0
+    fg = {}
+    for c in fm_cases:
+        if not c["reached_target"]:
+            raise AssertionError("matched FTLE run did not reach target: case=%d rep=%d" % (c["case"], c["rep"]))
+        fg.setdefault((c["case"], c["n"]), []).append(c)
+        max_herm = max(max_herm, c["max_herm_err"])
+        max_divu = max(max_divu, c["max_div_u"])
+        max_divb = max(max_divb, c["max_div_b"])
+        max_pu = max(max_pu, c["max_parseval_u"])
+        max_pb = max(max_pb, c["max_parseval_b"])
+        max_pw = max(max_pw, c["max_parseval_work"])
+        max_detF = max(max_detF, c["max_detF_err"])
+        max_lsum = max(max_lsum, abs(sum(c["lyap_mean"])))
+        for s in c["samples"]:
+            max_zerr = max(max_zerr, s["zeta_id_err"])
+            max_bud = max(max_bud, abs(s["budget_error"]))
+    if max_herm >= 1e-14 or max_divu >= 1e-14 or max_divb >= 1e-14:
+        raise AssertionError("matched FTLE symmetry/divergence violation")
+    if max(max_pu, max_pb, max_pw) >= 1e-12:
+        raise AssertionError("matched FTLE Parseval violation")
+    if max_lsum >= 1e-5 or max_zerr >= 1e-12 or max_detF >= 1e-3 or max_bud >= 1e-4:
+        raise AssertionError("matched FTLE numerical invariant violation")
+
+    # Recompute kinematic curve points & verify archived 9 matched comparison
+    kcurves = {}
+    for p in ftle["kinematic_curve_19"]:
+        src = fg if p["source"] == "matched_run" else rg
+        cs = src[(p["case"], p["n"])]
+        cut = p["t_cut"]
+        dtt = wm(cs, cut, lambda s: s["dt_samp"] / s["tau_eta"])
+        l1m = wm(cs, cut, lambda s: s["ftle_mean"][0] * s["tau_eta"])
+        l1s = wm(cs, cut, lambda s: s["ftle_L1_std"] * s["tau_eta"])
+        l2m = wm(cs, cut, lambda s: s["ftle_mean"][1] * s["tau_eta"])
+        if abs(dtt - p["dt_over_tau_eta"]) > 1e-4 or abs(l1m - p["L1_mean_te"]) > 1e-4 or abs(l1s - p["L1_std_te"]) > 1e-4 or abs(l2m - p["L2_mean_te"]) > 1e-4:
+            raise AssertionError("kinematic curve mismatch for case %d" % p["case"])
+        kcurves.setdefault((p["n"], round(p["nu"], 4)), []).append((dtt, l1m, l1s, l2m))
+
+    def itp(pts, x, idx):
+        pts = sorted(pts, key=lambda t: t[0])
+        if x <= pts[0][0]:
+            p0, p1 = pts[0], pts[1]
+        elif x >= pts[-1][0]:
+            p0, p1 = pts[-2], pts[-1]
+        else:
+            for i in range(len(pts) - 1):
+                if pts[i][0] <= x <= pts[i + 1][0]:
+                    p0, p1 = pts[i], pts[i + 1]
+                    break
+        t = (math.log(x) - math.log(p0[0])) / (math.log(p1[0]) - math.log(p0[0]))
+        return p0[idx] + t * (p1[idx] - p0[idx])
+
+    l1_pcts, l1s_pcts, l2_pcts = [], [], []
+    for row in ftle["archived_9_matched"]:
+        cs = rg[(row["case"], row["n"])]
+        cut = 5.99 if row["n"] == 64 else 3.99
+        dtt = wm(cs, cut, lambda s: s["dt_samp"] / s["tau_eta"])
+        l1m = wm(cs, cut, lambda s: s["ftle_mean"][0] * s["tau_eta"])
+        l1s = wm(cs, cut, lambda s: s["ftle_L1_std"] * s["tau_eta"])
+        l2m = wm(cs, cut, lambda s: s["ftle_mean"][1] * s["tau_eta"])
+        pts = kcurves[(row["n"], round(row["nu"], 4))]
+        p1 = (l1m - itp(pts, dtt, 1)) / itp(pts, dtt, 1) * 100.0
+        ps = (l1s - itp(pts, dtt, 2)) / itp(pts, dtt, 2) * 100.0
+        p2 = (l2m - itp(pts, dtt, 3)) / itp(pts, dtt, 3) * 100.0
+        if abs(p1 - row["L1_pct_vs_interp"]) > 0.05 or abs(ps - row["L1_std_pct_vs_interp"]) > 0.05 or abs(p2 - row["L2_pct_vs_interp"]) > 0.05:
+            raise AssertionError("matched FTLE pct mismatch for c%d" % row["case"])
+        l1_pcts.append(p1)
+        l1s_pcts.append(ps)
+        l2_pcts.append(p2)
+
+    return (min(s1_te_vals), max(s1_te_vals), min(sh_al_vals), max(sh_al_vals),
+            len(fm_cases), max_herm, max_divu, max_pu, max_lsum, max_detF, max_bud,
+            min(l1_pcts), max(l1_pcts), min(l1s_pcts), max(l1s_pcts), min(l2_pcts), max(l2_pcts))
+
+
 def run_tamper_tests(summary):
     passed = 0
 
@@ -603,6 +746,20 @@ def run_tamper_tests(summary):
             g["late_window"]["Eb_over_Ek"]["mean"] = 0.479
     expect_fail("tampered_ext_late_EbEk_case31", lambda: check_extended_stationarity(DATA, bad_sum))
 
+    # 15. Tampered s1_B_tau_eta_change_pct in stretching_decomposition_rev2
+    bad_sum = json.loads(json.dumps(summary))
+    for r in bad_sum["stretching_decomposition_rev2"]["paired_5_archived"]:
+        if r["mag_case"] == 32:
+            r["s1_B_tau_eta_change_pct"] = -17.56
+    expect_fail("tampered_s1_B_tau_eta_c32", lambda: check_stretching_and_ftle(DATA, bad_sum))
+
+    # 16. Tampered matched FTLE L2 percentage for case 32
+    bad_sum = json.loads(json.dumps(summary))
+    for r in bad_sum["ftle_matched_comparison"]["archived_9_matched"]:
+        if r["case"] == 32:
+            r["L2_pct_vs_interp"] = 0.0
+    expect_fail("tampered_ftle_L2_pct_c32", lambda: check_stretching_and_ftle(DATA, bad_sum))
+
     return passed
 
 
@@ -620,6 +777,9 @@ def main():
     (e_tot, e_herm, e_divu, e_divb, e_pu, e_pb, e_pw,
      e_tl, e_lsum, e_zerr, e_detF, e_bud, e_bud96,
      c31_fin, c131_fin, c22_zwl_lat) = check_extended_stationarity(DATA, summary)
+    (s1_min, s1_max, sha_min, sha_max,
+     ft_tot, ft_herm, ft_divu, ft_pu, ft_lsum, ft_detF, ft_bud,
+     fl1_min, fl1_max, fl1s_min, fl1s_max, fl2_min, fl2_max) = check_stretching_and_ftle(DATA, summary)
     n_tamper = run_tamper_tests(summary)
 
     print("PC-3134 VERIFICATION SUITE: PASS")
@@ -636,7 +796,11 @@ def main():
           % (tot_dec, tot_runs, g13, r_kin, r_pm8_i, r_pm16_i, r_pm8_e, r_pm16_e))
     print("extended_60: total=%d failed=0 unreached=0 herm=%.2e div_u=%.2e div_b=%.2e parseval=(%.2e,%.2e,%.2e) tl_err=%.2e lyap_sum=%.2e zeta_err=%.2e detF=%.2e max_bud=(%.2e,n96:%.2e) c31_vs_c131_t46=(%.4f,%.4f) c22_late_zBw_over_l1=%.4f"
           % (e_tot, e_herm, e_divu, e_divb, e_pu, e_pb, e_pw, e_tl, e_lsum, e_zerr, e_detF, e_bud, e_bud96, c31_fin, c131_fin, c22_zwl_lat))
-    print("tamper_tests: %d/14 FAIL-CLOSED PASS" % n_tamper)
+    print("rev2_decomp: s1_B_tau_eta_pct=[%+.2f%%,%+.2f%%] shapley_align_pct=[%.1f%%,%.1f%%]"
+          % (s1_min, s1_max, sha_min, sha_max))
+    print("ftle_matched_84: total=%d failed=0 unreached=0 herm=%.2e div_u=%.2e parseval_u=%.2e lyap_sum=%.2e detF=%.2e max_bud=%.2e arch9_L1_pct=[%+.1f%%,%+.1f%%] arch9_L1std_pct=[%+.1f%%,%+.1f%%] arch9_L2_pct=[%+.1f%%,%+.1f%%]"
+          % (ft_tot, ft_herm, ft_divu, ft_pu, ft_lsum, ft_detF, ft_bud, fl1_min, fl1_max, fl1s_min, fl1s_max, fl2_min, fl2_max))
+    print("tamper_tests: %d/16 FAIL-CLOSED PASS" % n_tamper)
 
 
 if __name__ == "__main__":
